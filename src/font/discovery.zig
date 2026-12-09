@@ -494,8 +494,16 @@ pub const CoreText = struct {
         // References:
         // - http://unicode.org/charts/PDF/U4E00.pdf
         // - https://chromium.googlesource.com/chromium/src/+/main/third_party/blink/renderer/platform/fonts/LocaleInFonts.md#unified-han-ideographs
-        if (desc.codepoint >= 0x4E00 and
-            desc.codepoint <= 0x9FFF)
+        //
+        // If we have a codepoint within the Thai block then we also fallback
+        // to macOS. Our own sorting prefers the font with the most glyphs,
+        // which picks Arial Unicode MS over Thonburi, and Arial Unicode MS
+        // doesn't shape Thai correctly.
+        //
+        // References:
+        // - https://github.com/ghostty-org/ghostty/issues/5637
+        if ((desc.codepoint >= 0x4E00 and desc.codepoint <= 0x9FFF) or
+            (desc.codepoint >= 0x0E00 and desc.codepoint <= 0x0E7F))
         han: {
             const han = try self.discoverCodepoint(
                 collection,
@@ -1341,6 +1349,47 @@ test "coretext codepoint" {
 
     // Should have other codepoints too
     try testing.expect(face.hasCodepoint('B', null));
+}
+
+test "coretext fallback for Thai uses the system Thai font" {
+    // With FreeType rendering we can't ask CoreText for the system
+    // fallback font, so Thai goes through our own sorting.
+    if (comptime !options.backend.hasCoretext() or options.backend.hasFreetype())
+        return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+    const embedded = @import("main.zig").embedded;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    var c = Collection.init();
+    defer c.deinit(alloc);
+    c.load_options = .{ .library = lib };
+    _ = try c.add(alloc, try .init(
+        lib,
+        embedded.jetbrains_mono,
+        .{ .size = .{ .points = 12 } },
+    ), .{
+        .style = .regular,
+        .fallback = false,
+        .size_adjustment = .none,
+    });
+
+    var ct = try CoreText.init(lib);
+    defer ct.deinit();
+
+    var it = try ct.discoverFallback(alloc, &c, .{ .codepoint = 0x0E10, .size = 12 });
+    defer it.deinit();
+
+    var face = (try it.next()).?;
+    defer face.deinit();
+    try testing.expect(face.hasCodepoint(0x0E10, null));
+
+    var buf: [256]u8 = undefined;
+    const name = try face.name(&buf);
+    try testing.expect(std.mem.indexOf(u8, name, "Arial Unicode") == null);
 }
 
 test "coretext sorting" {
